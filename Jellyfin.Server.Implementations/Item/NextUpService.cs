@@ -158,12 +158,27 @@ public class NextUpService : INextUpService
             .ToDictionary(g => g.Key, g => g.Max(p =>
                 DateTime.TryParseExact(p.Value, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var reset) ? reset : DateTime.MinValue));
 
-        // Detached provider keys carry no library ID. Never guess between distinct presentations.
-        foreach (var group in matches.GroupBy(x => x.Identity))
+        // Copies of a show in different libraries share their provider keys, which do not say which copy was played.
+        // It was deleted from that one, so a copy that still has the episode is not it.
+        var sharedKeys = matches
+            .GroupBy(x => x.Identity, x => x.PresentationUniqueKey!)
+            .Where(g => g.Distinct().Count() > 1)
+            .SelectMany(g => g)
+            .Distinct()
+            .ToArray();
+        var present = context.BaseItems.AsNoTracking()
+            .Where(e => e.Type == _itemTypeLookup.BaseItemKindNames[BaseItemKind.Episode] && !e.IsVirtualItem)
+            .WhereOneOrMany(sharedKeys, e => e.SeriesPresentationUniqueKey!)
+            .Select(e => new { e.SeriesPresentationUniqueKey, e.ParentIndexNumber, e.IndexNumber })
+            .AsEnumerable()
+            .Select(e => (e.SeriesPresentationUniqueKey!, e.ParentIndexNumber, e.IndexNumber))
+            .ToHashSet();
+
+        foreach (var match in matches)
         {
-            var key = group.First().PresentationUniqueKey!;
-            if (!byIdentity.TryGetValue(group.Key, out var positions)
-                || group.Any(x => x.PresentationUniqueKey != key || !x.TopParentId.HasValue || topParentIds?.Contains(x.TopParentId.Value) == false))
+            var key = match.PresentationUniqueKey!;
+            if (!byIdentity.TryGetValue(match.Identity, out var positions)
+                || !match.TopParentId.HasValue || topParentIds?.Contains(match.TopParentId.Value) == false)
             {
                 continue;
             }
@@ -172,7 +187,9 @@ public class NextUpService : INextUpService
             var highest = highestNumbers.GetValueOrDefault(key);
             foreach (var position in positions.Where(p => (p.Season <= 999 || highest.Season > 999) && (p.Episode <= 999 || highest.Episode > 999)))
             {
-                if (position.Date > reset && IsLater(position, result.GetValueOrDefault(key)))
+                if (position.Date > reset
+                    && !present.Contains((key, position.Season, position.Episode))
+                    && IsLater(position, result.GetValueOrDefault(key)))
                 {
                     result[key] = position;
                 }

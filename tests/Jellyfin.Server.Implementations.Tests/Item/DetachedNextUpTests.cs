@@ -145,16 +145,25 @@ public sealed class DetachedNextUpTests : SqliteDbTestFixture
     }
 
     [Fact]
-    public void SharedProviderId_DoesNotChooseBetweenLibraries()
+    public void SharedProviderId_UsesTheCopyThatLostTheEpisode()
     {
         using var context = CreateDbContext();
+        var otherLibrary = Guid.NewGuid();
         AddSeries(context, "one", "Tvdb", "123456");
-        AddSeries(context, "two", "Tvdb", "123456", Guid.NewGuid());
+        AddSeries(context, "two", "Tvdb", "123456", otherLibrary);
+        AddEpisode(context, "one", 4, missing: true);
+        AddEpisode(context, "two", 4);
         AddHistory(context, "123456001004");
         context.SaveChanges();
 
-        Assert.Empty(_service.GetNextUpSeriesKeys(new InternalItemsQuery(_user) { TopParentIds = [_library] }, DateTime.MinValue));
-        Assert.Null(_service.GetNextUpEpisodesBatch(new InternalItemsQuery(_user), ["one"], false, false)["one"].DetachedPosition);
+        // The other library counts even when the user cannot see it
+        Assert.Equal(["one"], _service.GetNextUpSeriesKeys(new InternalItemsQuery(_user) { TopParentIds = [_library, otherLibrary] }, DateTime.MinValue));
+        Assert.Equal(["one"], _service.GetNextUpSeriesKeys(new InternalItemsQuery(_user) { TopParentIds = [_library] }, DateTime.MinValue));
+        Assert.Empty(_service.GetNextUpSeriesKeys(new InternalItemsQuery(_user) { TopParentIds = [otherLibrary] }, DateTime.MinValue));
+
+        var query = new InternalItemsQuery(_user);
+        Assert.Equal((1, 4, PlayedAt), _service.GetNextUpEpisodesBatch(query, ["one"], false, false)["one"].DetachedPosition);
+        Assert.Null(_service.GetNextUpEpisodesBatch(query, ["two"], false, false)["two"].DetachedPosition);
     }
 
     [Fact]
