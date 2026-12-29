@@ -35,6 +35,14 @@ public sealed class DeletedEpisodeTests
         var five = Path.Combine(folder.FullName, "Sample S01E05.mkv");
         await File.WriteAllBytesAsync(four, new byte[1024], ct);
         await File.WriteAllBytesAsync(five, new byte[1024], ct);
+
+        // An unplayed special that airs before the played episode
+        var specials = Directory.CreateDirectory(Path.Combine(root, "Sample (2020)", "Season 00"));
+        await File.WriteAllBytesAsync(Path.Combine(specials.FullName, "Sample S00E01.mkv"), new byte[1024], ct);
+        await File.WriteAllTextAsync(
+            Path.Combine(specials.FullName, "Sample S00E01.nfo"),
+            "<episodedetails><title>Special</title><season>0</season><episode>1</episode><airsbefore_season>1</airsbefore_season><airsbefore_episode>1</airsbefore_episode></episodedetails>",
+            ct);
         var options = new LibraryOptions
         {
             PathInfos = [new MediaPathInfo(root)],
@@ -50,9 +58,9 @@ public sealed class DeletedEpisodeTests
         using var mark = await client.PostAsync($"/UserPlayedItems/{previous.Id}", null, ct);
         mark.EnsureSuccessStatusCode();
 
-        async Task<Guid> NextUpAsync()
+        async Task<Guid> NextUpAsync(bool rewatching = false)
         {
-            var data = await client.GetFromJsonAsync<QueryResult<BaseItemDto>>("/Shows/NextUp", JsonDefaults.Options, ct);
+            var data = await client.GetFromJsonAsync<QueryResult<BaseItemDto>>("/Shows/NextUp?enableRewatching=" + rewatching, JsonDefaults.Options, ct);
             return Assert.Single(data!.Items).Id;
         }
 
@@ -62,6 +70,7 @@ public sealed class DeletedEpisodeTests
 
         Assert.False(await context.BaseItems.AnyAsync(i => i.Id.Equals(previous.Id), ct));
         Assert.Equal(next.Id, await NextUpAsync());
+        Assert.Equal(next.Id, await NextUpAsync(rewatching: true));
 
         using var reset = await client.DeleteAsync($"/UserPlayedItems/{previous.SeriesId}", ct);
         reset.EnsureSuccessStatusCode();

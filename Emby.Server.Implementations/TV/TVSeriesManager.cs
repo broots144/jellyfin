@@ -151,7 +151,8 @@ namespace Emby.Server.Implementations.TV
                     nextUpList.Add((lastWatchedDate, nextEpisode));
                 }
 
-                if (includeRewatching)
+                // Without a watched episode to start from, every special would count as the next one
+                if (includeRewatching && result.LastWatchedForRewatching is not null)
                 {
                     var nextPlayedEpisode = DetermineNextEpisodeForRewatching(result, user, includeSpecials);
 
@@ -160,13 +161,7 @@ namespace Emby.Server.Implementations.TV
                         var (playedVersion, lastPlayedDate) = GetMostRecentlyPlayedVersion(result.LastWatchedForRewatching, user);
                         nextPlayedEpisode = GetPreferredVersion(nextPlayedEpisode, result.LastWatchedForRewatching, playedVersion);
 
-                        DateTime rewatchLastWatchedDate = DateTime.MinValue;
-                        if (result.LastWatchedForRewatching is not null)
-                        {
-                            rewatchLastWatchedDate = lastPlayedDate ?? DateTime.MinValue.AddDays(1);
-                        }
-
-                        nextUpList.Add((rewatchLastWatchedDate, nextPlayedEpisode));
+                        nextUpList.Add((lastPlayedDate ?? DateTime.MinValue.AddDays(1), nextPlayedEpisode));
                     }
                 }
             }
