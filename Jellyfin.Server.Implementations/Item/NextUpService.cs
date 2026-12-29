@@ -97,28 +97,19 @@ public class NextUpService : INextUpService
             .Where(u => u.Played && u.LastPlayedDate >= dateCutoff)
             .Select(u => new { u.CustomDataKey, u.LastPlayedDate });
 
-        // Episode.GetUserDataKeys appends the season and episode as two three-digit numbers.
-        // The remaining prefix identifies a series, not necessarily its presentation key.
         var byIdentity = new Dictionary<string, List<(int Season, int Episode, DateTime Date)>>();
         foreach (var row in history)
         {
-            var key = row.CustomDataKey;
-            if (key.Length <= 6 || Guid.TryParseExact(key, "D", out _)
-                || !int.TryParse(key.AsSpan(key.Length - 6, 3), NumberStyles.None, CultureInfo.InvariantCulture, out var season)
-                || !int.TryParse(key.AsSpan(key.Length - 3), NumberStyles.None, CultureInfo.InvariantCulture, out var episode)
-                || season == 0 || episode == 0)
+            foreach (var (identity, season, episode) in ParseEpisodeKey(row.CustomDataKey))
             {
-                continue;
-            }
+                if (!byIdentity.TryGetValue(identity, out var positions))
+                {
+                    positions = [];
+                    byIdentity[identity] = positions;
+                }
 
-            var identity = key[..^6];
-            if (!byIdentity.TryGetValue(identity, out var positions))
-            {
-                positions = [];
-                byIdentity[identity] = positions;
+                positions.Add((season, episode, row.LastPlayedDate!.Value));
             }
-
-            positions.Add((season, episode, row.LastPlayedDate!.Value));
         }
 
         var result = new Dictionary<string, (int Season, int Episode, DateTime Date)>();
@@ -143,6 +134,21 @@ public class NextUpService : INextUpService
             .Where(x => SeriesProviders.Contains(x.Provider.ProviderId.ToLower()))
             .Select(x => new { Identity = x.Provider.ProviderValue, x.Series.TopParentId, x.Series.PresentationUniqueKey });
 #pragma warning restore CA1304, CA1311
+        var matches = local.Concat(providers).ToList();
+
+        // A key with an ordinary number can also look like a long number of a series with a shorter id.
+        // Long numbers only count for a series that has them.
+        var longNumberKeys = matches
+            .Where(x => byIdentity.TryGetValue(x.Identity, out var positions) && positions.Any(p => p.Season > 999 || p.Episode > 999))
+            .Select(x => x.PresentationUniqueKey!)
+            .Distinct()
+            .ToArray();
+        var highestNumbers = context.BaseItems.AsNoTracking()
+            .Where(e => e.Type == _itemTypeLookup.BaseItemKindNames[BaseItemKind.Episode])
+            .WhereOneOrMany(longNumberKeys, e => e.SeriesPresentationUniqueKey!)
+            .GroupBy(e => e.SeriesPresentationUniqueKey!)
+            .Select(g => new { g.Key, Season = g.Max(e => e.ParentIndexNumber), Episode = g.Max(e => e.IndexNumber) })
+            .ToDictionary(g => g.Key, g => (Season: g.Season ?? 0, Episode: g.Episode ?? 0));
 
         var resets = context.CustomItemDisplayPreferences.AsNoTracking()
             .Where(p => p.UserId == userId && p.Client == "Jellyfin.NextUp" && p.Key == "ResetAt")
@@ -153,7 +159,7 @@ public class NextUpService : INextUpService
                 DateTime.TryParseExact(p.Value, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var reset) ? reset : DateTime.MinValue));
 
         // Detached provider keys carry no library ID. Never guess between distinct presentations.
-        foreach (var group in local.Concat(providers).AsEnumerable().GroupBy(x => x.Identity))
+        foreach (var group in matches.GroupBy(x => x.Identity))
         {
             var key = group.First().PresentationUniqueKey!;
             if (!byIdentity.TryGetValue(group.Key, out var positions)
@@ -163,7 +169,8 @@ public class NextUpService : INextUpService
             }
 
             var reset = resets.GetValueOrDefault(key);
-            foreach (var position in positions)
+            var highest = highestNumbers.GetValueOrDefault(key);
+            foreach (var position in positions.Where(p => (p.Season <= 999 || highest.Season > 999) && (p.Episode <= 999 || highest.Episode > 999)))
             {
                 if (position.Date > reset && IsLater(position, result.GetValueOrDefault(key)))
                 {
@@ -178,6 +185,26 @@ public class NextUpService : INextUpService
     // The user may have started the series again, so of the deleted episodes the last play counts and not the furthest one.
     private static bool IsLater((int Season, int Episode, DateTime Date) play, (int Season, int Episode, DateTime Date) other)
         => (play.Date, play.Season, play.Episode).CompareTo((other.Date, other.Season, other.Episode)) > 0;
+
+    // Episode.GetUserDataKeys appends the season and episode to a key of the series, which is not necessarily its presentation key.
+    // Both numbers have at least three digits and no separator, so a key can have more than one possible split.
+    private static IEnumerable<(string Identity, int Season, int Episode)> ParseEpisodeKey(string key)
+    {
+        var digits = key.Length - key.AsSpan().TrimEnd("0123456789").Length;
+        for (var length = 6; length <= Math.Min(8, digits) && length < key.Length; length++)
+        {
+            var suffix = key[^length..];
+
+            // A season has three digits unless it is a year, and a longer number never starts with a zero
+            var seasonLength = length == 6 || suffix[0] == '0' ? 3 : 4;
+            var season = int.Parse(suffix[..seasonLength], CultureInfo.InvariantCulture);
+            var isPadded = length - seasonLength > 3 && suffix[seasonLength] == '0';
+            if (season != 0 && !isPadded && (seasonLength == 3 || season is >= 1900 and < 2100))
+            {
+                yield return (key[..^length], season, int.Parse(suffix[seasonLength..], CultureInfo.InvariantCulture));
+            }
+        }
+    }
 
     /// <inheritdoc />
     public IReadOnlyDictionary<string, NextUpEpisodeBatchResult> GetNextUpEpisodesBatch(

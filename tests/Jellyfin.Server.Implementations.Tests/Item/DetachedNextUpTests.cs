@@ -76,6 +76,48 @@ public sealed class DetachedNextUpTests : SqliteDbTestFixture
         Assert.Empty(_service.GetNextUpSeriesKeys(new InternalItemsQuery(_user) { TopParentIds = [_library] }, PlayedAt));
     }
 
+    [Theory]
+    [InlineData("456789", "001000", 1, 0)]
+    [InlineData("81797", "0011000", 1, 1000)]
+    [InlineData("tt1234567", "2023015", 2023, 15)]
+    [InlineData("456789", "20231015", 2023, 1015)]
+    public void EpisodeZeroAndLongNumbers_KeepThePosition(string identity, string suffix, int season, int episode)
+    {
+        using var context = CreateDbContext();
+        AddSeries(context, "show", "Tvdb", identity);
+        AddHistory(context, identity + suffix);
+        var next = AddEpisode(context, "show", episode + 1, season: season);
+        context.SaveChanges();
+
+        var query = new InternalItemsQuery(_user) { TopParentIds = [_library] };
+        var keys = _service.GetNextUpSeriesKeys(query, DateTime.MinValue);
+        Assert.Equal(["show"], keys);
+        var batch = _service.GetNextUpEpisodesBatch(query, keys, false, false)["show"];
+        Assert.Equal((season, episode, PlayedAt), batch.DetachedPosition);
+        Assert.Equal(next, batch.NextUp?.Id);
+    }
+
+    [Theory]
+    [InlineData("281232", "001005")]
+    [InlineData("281230", "011005")]
+    public void LongerIdOfAnotherSeries_IsNotTakenForLongNumbers(string otherIdentity, string suffix)
+    {
+        using var context = CreateDbContext();
+        AddSeries(context, "show", "Tvdb", "28123");
+        AddSeries(context, "other", "Tvdb", otherIdentity);
+        AddHistory(context, "attached", days: -1, item: AddEpisode(context, "show", 1));
+        var next = AddEpisode(context, "show", 2);
+
+        // Also reads as S2001E05 or S01E1005 of the show with the shorter id
+        AddHistory(context, otherIdentity + suffix);
+        context.SaveChanges();
+
+        var query = new InternalItemsQuery(_user) { TopParentIds = [_library] };
+        var keys = _service.GetNextUpSeriesKeys(query, DateTime.MinValue);
+        Assert.Equal(["other", "show"], keys);
+        Assert.Equal(next, _service.GetNextUpEpisodesBatch(query, keys, false, false)["show"].NextUp?.Id);
+    }
+
     [Fact]
     public void SeriesReset_OnlyIgnoresEarlierHistoryForThisUserAndSeries()
     {
